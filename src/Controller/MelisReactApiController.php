@@ -104,7 +104,43 @@ class MelisReactApiController extends MelisAbstractActionController
             }
             return $this->jsonResponse(['success' => true, 'data' => (object) $out]);
         } catch (\Throwable $e) {
-            return $this->jsonResponse(['success' => false, 'error' => $e->getMessage()], 500);
+            return $this->genericError($e);
+        }
+    }
+
+    /**
+     * GET /melis/react-api/rights/microservices — catalogue des microservices déclarés
+     * (section « API / microservices » de l'éditeur de droits). Énuméré par le core
+     * depuis la config fusionnée : les modules ne déclarent QUE leur app.microservice.php.
+     * `description` (clé tr_…) traduite dans la locale courante, comme rightsCapabilities.
+     */
+    public function rightsMicroservicesAction(): HttpResponse
+    {
+        if (!$this->isAuthenticated()) {
+            return $this->jsonResponse(['success' => false, 'error' => 'Unauthenticated'], 401);
+        }
+        try {
+            $catalog = \MelisCore\Service\MelisCoreMicroserviceRightsService::listCatalog(
+                $this->getServiceManager()->get('config')
+            );
+            $transSvc = null;
+            try { $transSvc = $this->getServiceManager()->get('MelisCoreTranslation'); } catch (\Throwable) {}
+            $localeContainer = new \Laminas\Session\Container('meliscore');
+            $currentLocale   = (string) ($localeContainer['melis-lang-locale'] ?? 'en_EN');
+            foreach ($catalog as &$group) {
+                foreach ($group['services'] as &$svc) {
+                    if ($transSvc && str_starts_with($svc['description'], 'tr_')) {
+                        $translated = (string) $transSvc->getMessage($svc['description'], $currentLocale);
+                        if ($translated !== '' && $translated !== $svc['description']) {
+                            $svc['description'] = $translated;
+                        }
+                    }
+                }
+            }
+            unset($group, $svc);
+            return $this->jsonResponse(['success' => true, 'data' => $catalog]);
+        } catch (\Throwable $e) {
+            return $this->genericError($e);
         }
     }
 
@@ -203,12 +239,7 @@ class MelisReactApiController extends MelisAbstractActionController
             $assets = \MelisReactOverride\Service\PlatformAssetsService::build($this->getServiceManager());
             return $this->jsonResponse(['success' => true, 'data' => $assets]);
         } catch (\Throwable $e) {
-            // Generic message and a correlation id; the detail goes to the PHP log.
-            return $this->jsonResponse([
-                'success'  => false,
-                'error'    => \MelisCore\Support\MelisErrorReference::GENERIC_MESSAGE,
-                'errorRef' => \MelisCore\Support\MelisErrorReference::log($e, 'MelisReactApi::assets'),
-            ], 500);
+            return $this->genericError($e);
         }
     }
 
@@ -246,12 +277,7 @@ class MelisReactApiController extends MelisAbstractActionController
                 ],
             ]);
         } catch (\Throwable $e) {
-            // Generic message and a correlation id; the detail goes to the PHP log.
-            return $this->jsonResponse([
-                'success'  => false,
-                'error'    => \MelisCore\Support\MelisErrorReference::GENERIC_MESSAGE,
-                'errorRef' => \MelisCore\Support\MelisErrorReference::log($e, 'MelisReactApi::reactModules'),
-            ], 500);
+            return $this->genericError($e);
         }
     }
 
@@ -313,10 +339,9 @@ class MelisReactApiController extends MelisAbstractActionController
                       . "\n}catch(e){console.error('[melis] brick failed: {$label}',e)}\n";
             }
         } catch (\Throwable $e) {
-            // This string lands in the browser console: it carries the reference only,
-            // the detail goes to the PHP log.
-            $ref = \MelisCore\Support\MelisErrorReference::log($e, 'MelisReactApi::bricksBundle');
-            $out .= "\nconsole.error(" . json_encode('[melis] bricks bundle error (ref: ' . $ref . ')') . ");\n";
+            // Message générique dans le JS servi ; détail au log serveur.
+            error_log('MelisReactApi bricks bundle: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            $out .= "\nconsole.error('[melis] bricks bundle error (see server log)');\n";
         }
 
         $response->setStatusCode(200);
@@ -595,18 +620,27 @@ class MelisReactApiController extends MelisAbstractActionController
         } catch (\Throwable) {}
 
         // Recent activity — last N users to log in.
+        /**
+         * L'activité nominative (id, nom complet, date de connexion des derniers utilisateurs)
+         * n'est renvoyée qu'aux détenteurs du droit de l'outil Utilisateurs ; les autres
+         * comptes reçoivent les seuls KPIs anonymes.
+         */
         $activity = [];
-        try {
-            $results = $sm->get('MelisCoreTableUser')->getLastLoggedInUsers(8);
-            foreach ((array) ($results ? $results->toArray() : []) as $u) {
-                $name = trim(($u['usr_firstname'] ?? '') . ' ' . ($u['usr_lastname'] ?? ''));
-                $activity[] = [
-                    'id'        => (int) ($u['usr_id'] ?? 0),
-                    'name'      => $name !== '' ? $name : ($u['usr_login'] ?? 'User'),
-                    'loginDate' => $u['usr_last_login_date'] ?? null,
-                ];
-            }
-        } catch (\Throwable) {}
+        $canSeeUsers = false;
+        try { $canSeeUsers = (bool) $sm->get('MelisCoreRights')->canAccess('meliscore_tool_user'); } catch (\Throwable) {}
+        if ($canSeeUsers) {
+            try {
+                $results = $sm->get('MelisCoreTableUser')->getLastLoggedInUsers(8);
+                foreach ((array) ($results ? $results->toArray() : []) as $u) {
+                    $name = trim(($u['usr_firstname'] ?? '') . ' ' . ($u['usr_lastname'] ?? ''));
+                    $activity[] = [
+                        'id'        => (int) ($u['usr_id'] ?? 0),
+                        'name'      => $name !== '' ? $name : ($u['usr_login'] ?? 'User'),
+                        'loginDate' => $u['usr_last_login_date'] ?? null,
+                    ];
+                }
+            } catch (\Throwable) {}
+        }
 
         return $this->jsonResponse([
             'success' => true,
@@ -961,12 +995,7 @@ class MelisReactApiController extends MelisAbstractActionController
                 }
                 return $this->jsonResponse(['success' => true, 'data' => $items]);
             } catch (\Throwable $e) {
-                // Generic message and a correlation id, returned as a 500.
-                return $this->jsonResponse([
-                    'success'  => false,
-                    'error'    => \MelisCore\Support\MelisErrorReference::GENERIC_MESSAGE,
-                    'errorRef' => \MelisCore\Support\MelisErrorReference::log($e, 'MelisReactApi::legacyPlugins'),
-                ], 500);
+                return $this->genericError($e);
             }
         }
 
@@ -1085,12 +1114,7 @@ class MelisReactApiController extends MelisAbstractActionController
 
                 return $this->jsonResponse(['success' => true]);
             } catch (\Throwable $e) {
-                // Generic message and a correlation id, returned as a 500.
-                return $this->jsonResponse([
-                    'success'  => false,
-                    'error'    => \MelisCore\Support\MelisErrorReference::GENERIC_MESSAGE,
-                    'errorRef' => \MelisCore\Support\MelisErrorReference::log($e, 'MelisReactApi::legacyPlugins'),
-                ], 500);
+                return $this->genericError($e);
             }
         }
 
@@ -1175,15 +1199,7 @@ class MelisReactApiController extends MelisAbstractActionController
         try {
             return $this->buildMenuResponse($full);
         } catch (\Throwable $e) {
-            return $this->jsonResponse([
-                'success' => false,
-                'error'   => $e->getMessage(),
-                'file'    => $e->getFile() . ':' . $e->getLine(),
-                'trace'   => array_slice(array_map(
-                    fn($f) => ($f['file'] ?? '?') . ':' . ($f['line'] ?? '?') . ' ' . ($f['function'] ?? ''),
-                    $e->getTrace()
-                ), 0, 5),
-            ], 500);
+            return $this->genericError($e);
         }
     }
 
@@ -1690,6 +1706,15 @@ class MelisReactApiController extends MelisAbstractActionController
     }
 
     // ─── Helpers HTTP/Auth ───────────────────────────────────────────────────
+
+    /**
+     * Détail de l'exception au log serveur, message générique dans la réponse.
+     */
+    private function genericError(\Throwable $e, int $status = 500): HttpResponse
+    {
+        error_log('MelisReactApi: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+        return $this->jsonResponse(['success' => false, 'error' => 'Internal error'], $status);
+    }
 
     /**
      * Retourne une réponse JSON pure, sans passer par le système de vues Laminas.
