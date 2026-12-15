@@ -801,6 +801,16 @@ class MelisReactApiController extends MelisAbstractActionController
                 } catch (\Throwable) {}
             }
 
+            // Title of the card (step 3 of the plugin creator), the one the classic dashboard shows in the
+            // card header (plugin-container.phtml); `title` stays the menu title (Mantis #11245).
+            $dashboardTitle = (string) ($datas['dashboard_title'] ?? '');
+            if (str_starts_with($dashboardTitle, 'tr_') && $translationSvc) {
+                try {
+                    $translated = (string) $translationSvc->getMessage($dashboardTitle);
+                    $dashboardTitle = ($translated !== '' && !str_starts_with($translated, 'tr_')) ? $translated : '';
+                } catch (\Throwable) { $dashboardTitle = ''; }
+            }
+
             // Owning module — legacy groups plugins by it inside each section.
             $module = (string) ($pluginConfig['forward']['module'] ?? '');
 
@@ -834,6 +844,7 @@ class MelisReactApiController extends MelisAbstractActionController
             $plugins[] = [
                 'pluginName' => $pluginName,
                 'title'      => $title ?: $pluginName,
+                'dashboardTitle' => $dashboardTitle,
                 // Tooltip text of the palette item, exactly like the legacy plugin menu.
                 'description' => $description,
                 'icon'       => (string) ($datas['icon'] ?? ''),
